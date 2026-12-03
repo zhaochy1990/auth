@@ -13,6 +13,7 @@ import (
 	"github.com/zhaochy1990/auth-service/internal/auth"
 	"github.com/zhaochy1990/auth-service/internal/config"
 	"github.com/zhaochy1990/auth-service/internal/cos"
+	"github.com/zhaochy1990/auth-service/internal/registrationdelivery"
 	"github.com/zhaochy1990/auth-service/internal/repository/redis"
 	"github.com/zhaochy1990/auth-service/internal/server"
 	"github.com/zhaochy1990/auth-service/internal/sms"
@@ -49,6 +50,7 @@ func runServe() error {
 	if err != nil {
 		return err
 	}
+	defer repo.Close()
 	logger.S().Info("storage ready")
 
 	jwt, err := auth.NewJWTManager(cfg)
@@ -82,6 +84,14 @@ func runServe() error {
 	logger.S().Infow("starting server", "addr", cfg.Addr(), "version", cfg.AppVersion, "swagger_enabled", cfg.SwaggerEnabled)
 	if cfg.SwaggerEnabled {
 		logger.S().Infof("swagger UI available at http://%s%s", cfg.Addr(), "/swagger/index.html")
+	}
+
+	if cfg.RegistrationReceiptBaseURL != "" && cfg.InternalAPIToken != "" {
+		deliveryCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go registrationdelivery.Run(deliveryCtx, repo, cfg.RegistrationReceiptBaseURL, cfg.InternalAPIToken)
+	} else if cfg.RegistrationReceiptBaseURL != "" {
+		logger.S().Warn("registration receipts will remain queued until INTERNAL_API_TOKEN is configured")
 	}
 
 	return r.Run(cfg.Addr())

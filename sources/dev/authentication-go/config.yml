@@ -60,6 +60,7 @@ wechat_urllink_url: ""
 # (e.g. the wxacode endpoint called by the Go backend). Inject per deployment
 # via INTERNAL_API_TOKEN; empty fails every internal request closed (401).
 internal_api_token: ""
+registration_receipt_base_url: ""
 
 # --- Redis (SMS verification codes) ---
 redis_addr: "127.0.0.1:6379"

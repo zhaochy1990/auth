@@ -276,8 +276,30 @@ type OAuthStateStore interface {
 	ConsumeState(ctx context.Context, handle string) (*OAuthState, error)
 }
 
+type Registration struct {
+	User            *domain.User
+	Account         *domain.Account
+	WeChatLink      *domain.WeChatLink
+	RefreshToken    *domain.RefreshToken
+	SingleUseInvite string
+	InvitationToken string
+}
+
+type RegistrationReceipt struct {
+	EventID         string    `json:"event_id"`
+	UserID          string    `json:"user_id"`
+	RegisteredAt    time.Time `json:"registered_at"`
+	InvitationToken string    `json:"invitation_token,omitempty"`
+}
+
+type PendingRegistrationReceipt struct {
+	RegistrationReceipt
+	Attempts int
+}
+
 // Repository is the composite store handed to handlers.
 type Repository interface {
+	RegisterUser(ctx context.Context, registration Registration) error
 	Users() UserRepository
 	Applications() ApplicationRepository
 	Accounts() AccountRepository

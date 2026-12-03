@@ -3855,6 +3855,9 @@ const docTemplate = `{
                 "email": {
                     "type": "string"
                 },
+                "invitation_token": {
+                    "type": "string"
+                },
                 "invite_code": {
                     "type": "string"
                 },
@@ -3949,6 +3952,9 @@ const docTemplate = `{
                 "code": {
                     "type": "string"
                 },
+                "invitation_token": {
+                    "type": "string"
+                },
                 "invite_code": {
                     "type": "string"
                 },
@@ -4033,6 +4039,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "grant_type": {
+                    "type": "string"
+                },
+                "invitation_token": {
                     "type": "string"
                 },
                 "password": {

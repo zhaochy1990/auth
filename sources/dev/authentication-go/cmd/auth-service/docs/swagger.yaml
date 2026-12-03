@@ -336,6 +336,8 @@ definitions:
     properties:
       email:
         type: string
+      invitation_token:
+        type: string
       invite_code:
         type: string
       name:
@@ -404,6 +406,8 @@ definitions:
     properties:
       code:
         type: string
+      invitation_token:
+        type: string
       invite_code:
         type: string
       phone:
@@ -466,6 +470,8 @@ definitions:
           (with password, above).
         type: string
       grant_type:
+        type: string
+      invitation_token:
         type: string
       password:
         type: string

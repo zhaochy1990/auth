@@ -400,8 +400,12 @@ func ExchangeAuthCode(ctx context.Context, repo repository.Repository, code, app
 
 // StoreRefreshToken persists a hashed refresh token.
 func StoreRefreshToken(ctx context.Context, repo repository.Repository, userID, appID, token string, scopes []string, deviceID *string, expiryDays int64) error {
+	return repo.RefreshTokens().Insert(ctx, NewRefreshTokenRecord(userID, appID, token, scopes, deviceID, expiryDays))
+}
+
+func NewRefreshTokenRecord(userID, appID, token string, scopes []string, deviceID *string, expiryDays int64) *domain.RefreshToken {
 	now := time.Now().UTC()
-	rt := &domain.RefreshToken{
+	return &domain.RefreshToken{
 		ID:        uuid.NewString(),
 		UserID:    userID,
 		AppID:     appID,
@@ -412,7 +416,6 @@ func StoreRefreshToken(ctx context.Context, repo repository.Repository, userID, 
 		Revoked:   false,
 		CreatedAt: now,
 	}
-	return repo.RefreshTokens().Insert(ctx, rt)
 }
 
 // RotateRefreshToken validates a refresh token and issues a replacement,

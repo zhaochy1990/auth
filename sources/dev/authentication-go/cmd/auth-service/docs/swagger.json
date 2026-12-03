@@ -3847,6 +3847,9 @@
                 "email": {
                     "type": "string"
                 },
+                "invitation_token": {
+                    "type": "string"
+                },
                 "invite_code": {
                     "type": "string"
                 },
@@ -3941,6 +3944,9 @@
                 "code": {
                     "type": "string"
                 },
+                "invitation_token": {
+                    "type": "string"
+                },
                 "invite_code": {
                     "type": "string"
                 },
@@ -4025,6 +4031,9 @@
                     "type": "string"
                 },
                 "grant_type": {
+                    "type": "string"
+                },
+                "invitation_token": {
                     "type": "string"
                 },
                 "password": {
