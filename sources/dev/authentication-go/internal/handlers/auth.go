@@ -13,15 +13,17 @@ import (
 	"github.com/zhaochy1990/auth-service/internal/auth/providers"
 	"github.com/zhaochy1990/auth-service/internal/domain"
 	"github.com/zhaochy1990/auth-service/internal/middleware"
+	"github.com/zhaochy1990/auth-service/internal/repository"
 )
 
 // --- Request / Response types ---
 
 type registerRequest struct {
-	Email      string  `json:"email"`
-	Password   string  `json:"password"`
-	Name       *string `json:"name"`
-	InviteCode *string `json:"invite_code"`
+	Email           string  `json:"email"`
+	Password        string  `json:"password"`
+	Name            *string `json:"name"`
+	InviteCode      *string `json:"invite_code"`
+	InvitationToken string  `json:"invitation_token,omitempty"`
 }
 
 type loginRequest struct {
@@ -102,16 +104,13 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		middleware.RespondError(c, err)
+		return
+	}
 	now := time.Now().UTC()
 	userID := uuid.NewString()
-
-	// Claim a single-use invite code first (ETag-atomic) so a race leaves no orphan rows.
-	if inviteRecord != nil && inviteRecord.Kind == domain.InviteSingleUse {
-		if err := h.Repo.InviteCodes().MarkUsed(ctx, inviteRecord.Code, userID); err != nil {
-			middleware.RespondError(c, err)
-			return
-		}
-	}
 
 	// Derive any granted membership.
 	membership, membershipExpires, invitedWith, userType := registrationGrants(inviteRecord, now)
@@ -131,19 +130,8 @@ func (h *Handler) Register(c *gin.Context) {
 		Membership:          membership,
 		MembershipExpiresAt: membershipExpires,
 	}
-	if err := h.Repo.Users().Insert(ctx, user); err != nil {
-		middleware.RespondError(c, err)
-		return
-	}
-
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
-		middleware.RespondError(c, err)
-		return
-	}
-	accountID := uuid.NewString()
 	account := &domain.Account{
-		ID:                accountID,
+		ID:                uuid.NewString(),
 		UserID:            userID,
 		ProviderID:        "password",
 		ProviderAccountID: strPtr(req.Email),
@@ -152,31 +140,26 @@ func (h *Handler) Register(c *gin.Context) {
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := h.Repo.Accounts().Insert(ctx, account); err != nil {
-		_ = h.Repo.Accounts().DeleteByID(ctx, accountID)
-		_ = h.Repo.Users().DeleteByID(ctx, userID)
-		middleware.RespondError(c, err)
-		return
-	}
-
-	// Record initial login (best-effort).
-	_ = h.Repo.Users().RecordLogin(ctx, userID, middleware.ClientIP(c, "unknown"))
-
 	scopes := middleware.AllowedScopes(c)
-	accessToken, err := h.JWT.IssueAccessToken(userID, middleware.ClientID(c), scopes, "user", user.Membership, user.UserType, user.Name)
+	accessToken, err := h.JWT.IssueAccessToken(userID, middleware.ClientID(c), scopes, user.Role, user.Membership, user.UserType, user.Name)
 	if err != nil {
-		_ = h.Repo.Accounts().DeleteByID(ctx, accountID)
-		_ = h.Repo.Users().DeleteByID(ctx, userID)
 		middleware.RespondError(c, err)
 		return
 	}
 	refreshToken := auth.GenerateRefreshToken()
-	if err := auth.StoreRefreshToken(ctx, h.Repo, userID, middleware.AppID(c), refreshToken, scopes, nil, h.Cfg.JWTRefreshTokenExpiryDays); err != nil {
-		_ = h.Repo.Accounts().DeleteByID(ctx, accountID)
-		_ = h.Repo.Users().DeleteByID(ctx, userID)
+	registration := repository.Registration{
+		User:            user,
+		Account:         account,
+		SingleUseInvite: singleUseInviteCode(inviteRecord),
+		InvitationToken: req.InvitationToken,
+		RefreshToken:    auth.NewRefreshTokenRecord(userID, middleware.AppID(c), refreshToken, scopes, nil, h.Cfg.JWTRefreshTokenExpiryDays),
+	}
+	if err := h.Repo.RegisterUser(ctx, registration); err != nil {
 		middleware.RespondError(c, err)
 		return
 	}
+
+	_ = h.Repo.Users().RecordLogin(ctx, userID, middleware.ClientIP(c, "unknown"))
 
 	c.JSON(http.StatusCreated, registerResponse{
 		UserID:       userID,

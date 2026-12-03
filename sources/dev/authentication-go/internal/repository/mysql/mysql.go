@@ -60,7 +60,7 @@ type dbConn interface {
 var dataTables = []string{
 	"auth_team_memberships", "auth_refresh_tokens", "auth_auth_codes", "auth_accounts",
 	"auth_app_providers", "auth_invite_codes", "auth_teams", "auth_users", "auth_applications",
-	"auth_user_wechat_links",
+	"auth_user_wechat_links", "auth_registration_outbox",
 }
 
 // New opens a MySQL repository, verifies connectivity, and ensures the schema.
@@ -227,6 +227,7 @@ func (r *Repository) DeleteUser(ctx context.Context, userID string) error {
 		query string
 		args  []any
 	}{
+		{"DELETE FROM auth_registration_outbox WHERE user_id = ?", []any{userID}},
 		{"DELETE FROM auth_refresh_tokens WHERE user_id = ?", []any{userID}},
 		{"DELETE FROM auth_auth_codes WHERE user_id = ?", []any{userID}},
 		{"DELETE FROM auth_accounts WHERE user_id = ?", []any{userID}},
@@ -536,6 +537,16 @@ var schemaStatements = []string{
 		UNIQUE KEY uq_auth_accounts_provider_account (provider_id, provider_account_id),
 		KEY idx_auth_accounts_user_id (user_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE IF NOT EXISTS auth_registration_outbox (
+		event_id CHAR(36) NOT NULL PRIMARY KEY,
+		user_id VARCHAR(64) NOT NULL,
+		registered_at DATETIME(6) NOT NULL,
+		invitation_token MEDIUMTEXT NULL,
+		next_attempt_at DATETIME(6) NOT NULL,
+		attempts INT NOT NULL DEFAULT 0,
+		UNIQUE KEY uq_auth_registration_user (user_id),
+		KEY idx_auth_registration_due (next_attempt_at, event_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE IF NOT EXISTS auth_app_providers (
 		id VARCHAR(64) NOT NULL PRIMARY KEY,
 		app_id VARCHAR(64) NOT NULL,
@@ -829,7 +840,7 @@ func isDuplicate(err error) bool {
 
 const userColumns = `auth_users.id, auth_users.email, auth_users.name, auth_users.avatar_url, auth_users.email_verified, auth_users.role, auth_users.user_type, auth_users.is_active, auth_users.note, auth_users.custom_attributes, auth_users.created_at, auth_users.updated_at, auth_users.last_login_at, auth_users.recent_logins, auth_users.invite_code, auth_users.membership, auth_users.membership_expires_at, auth_users.phone, EXISTS(SELECT 1 FROM auth_user_wechat_links wl WHERE wl.user_id = auth_users.id) AS wechat_bound`
 
-type userRepo struct{ db dbConn }
+type userRepo struct{ db *sql.DB }
 
 func scanUser(s rowScanner) (*domain.User, error) {
 	var u domain.User
@@ -932,14 +943,16 @@ func (r *userRepo) FindWeChatLink(ctx context.Context, userID, wechatAppID strin
 }
 
 func (r *userRepo) LinkWeChat(ctx context.Context, userID, wechatAppID, openid string, unionid *string) error {
-	_, err := r.db.ExecContext(ctx, "INSERT INTO auth_user_wechat_links (user_id, wechat_app_id, openid, unionid, created_at) VALUES (?, ?, ?, ?, ?)", userID, wechatAppID, openid, nullString(unionid), time.Now().UTC())
-	if err != nil {
-		if isDuplicate(err) {
+	return runIdentityTransaction(ctx, r.db, func(tx *sql.Tx) error {
+		linked, err := insertWeChatLink(ctx, tx, userID, wechatAppID, openid, unionid)
+		if err != nil {
+			return err
+		}
+		if !linked {
 			return apperror.WeChatAlreadyBound()
 		}
-		return dbErr(err)
-	}
-	return nil
+		return nil
+	})
 }
 
 func (r *userRepo) DeleteWeChatLinksByUser(ctx context.Context, userID string) error {
@@ -948,6 +961,14 @@ func (r *userRepo) DeleteWeChatLinksByUser(ctx context.Context, userID string) e
 }
 
 func (r *userRepo) Insert(ctx context.Context, u *domain.User) error {
+	err := insertUser(ctx, r.db, u)
+	if isDuplicate(err) {
+		return apperror.Database("user already exists")
+	}
+	return dbErr(err)
+}
+
+func insertUser(ctx context.Context, db dbConn, u *domain.User) error {
 	role := u.Role
 	if role == "" {
 		role = "user"
@@ -957,17 +978,11 @@ func (r *userRepo) Insert(ctx context.Context, u *domain.User) error {
 		membership = string(domain.MembershipRegular)
 	}
 	userType := string(defaultUserType(u.UserType))
-	_, err := r.db.ExecContext(ctx, `INSERT INTO auth_users
+	_, err := db.ExecContext(ctx, `INSERT INTO auth_users
 		(id, email, email_lookup, phone, name, avatar_url, email_verified, role, user_type, is_active, note, custom_attributes, created_at, updated_at, last_login_at, recent_logins, invite_code, membership, membership_expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, nullString(u.Email), emailLookup(u.Email), nullString(u.Phone), nullString(u.Name), nullString(u.AvatarURL), u.EmailVerified, role, userType, u.IsActive, nullString(u.Note), serializeCustomAttributes(u.CustomAttributes), u.CreatedAt.UTC(), u.UpdatedAt.UTC(), nullTime(u.LastLoginAt), serializeLogins(u.RecentLogins), nullString(u.InviteCode), membership, nullTime(u.MembershipExpiresAt))
-	if err != nil {
-		if isDuplicate(err) {
-			return apperror.Database("user already exists")
-		}
-		return dbErr(err)
-	}
-	return nil
+	return err
 }
 
 func (r *userRepo) Update(ctx context.Context, u *domain.User) error {

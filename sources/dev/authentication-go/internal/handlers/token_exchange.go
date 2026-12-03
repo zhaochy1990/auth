@@ -93,6 +93,9 @@ func (h *Handler) bindWeChatIdentityIfFree(ctx context.Context, user *domain.Use
 			unionid = nil
 		}
 		if err := h.Repo.Users().LinkWeChat(ctx, user.ID, wechatAppID, session.OpenID, unionid); err != nil {
+			if appErr, ok := apperror.As(err); ok && appErr.Type == "wechat_already_bound" {
+				return nil
+			}
 			return err
 		}
 		user.WeChatBound = true

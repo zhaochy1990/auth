@@ -36,7 +36,8 @@ type tokenRequest struct {
 	// wechat_phone_bind grant: the phone number that identifies (or registers)
 	// the account to bind the exchanged identity to, with the SMS verification
 	// code (Code, above) that proves its ownership.
-	Phone *string `json:"phone" form:"phone"`
+	Phone           *string `json:"phone" form:"phone"`
+	InvitationToken string  `json:"invitation_token,omitempty" form:"invitation_token"`
 	// common
 	Scope *string `json:"scope" form:"scope"`
 }

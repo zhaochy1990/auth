@@ -41,9 +41,10 @@ type smsSendRequest struct {
 }
 
 type smsVerifyRequest struct {
-	Phone      string  `json:"phone"`
-	Code       string  `json:"code"`
-	InviteCode *string `json:"invite_code"`
+	Phone           string  `json:"phone"`
+	Code            string  `json:"code"`
+	InviteCode      *string `json:"invite_code"`
+	InvitationToken string  `json:"invitation_token,omitempty"`
 }
 
 // SendSmsCode sends a one-time verification code to a mainland-China phone
@@ -193,7 +194,6 @@ func (h *Handler) VerifySmsCode(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 
-	now := time.Now().UTC()
 	user, err := h.Repo.Users().FindByPhone(ctx, phone.String())
 	if err != nil {
 		middleware.RespondError(c, err)
@@ -229,36 +229,25 @@ func (h *Handler) VerifySmsCode(c *gin.Context) {
 		return
 	}
 
-	var (
-		userID     string
-		role       string
-		name       *string
-		membership domain.MembershipTier
-		userType   domain.UserType
-	)
-
 	if user == nil {
-		// First successful verification auto-registers (login-or-register).
-		userID, err = h.registerPhoneUser(ctx, phone.String(), inviteRecord, now)
+		user, _, err = h.registerPhoneUser(ctx, phone.String(), inviteRecord, nil, req.InvitationToken)
 		if err != nil {
 			middleware.RespondError(c, err)
 			return
 		}
-		role = "user"
-	} else {
-		if !user.IsActive {
-			middleware.RespondError(c, apperror.UserDisabled())
-			return
-		}
-		membership = h.resolveMembership(ctx, user)
-		userID, role, name = user.ID, user.Role, user.Name
-		userType = domain.UserTypeFromString(string(user.UserType))
 	}
+	if !user.IsActive {
+		middleware.RespondError(c, apperror.UserDisabled())
+		return
+	}
+	userID := user.ID
+	membership := h.resolveMembership(ctx, user)
+	userType := domain.UserTypeFromString(string(user.UserType))
 
 	_ = h.Repo.Users().RecordLogin(ctx, userID, middleware.ClientIP(c, "unknown"))
 
 	scopes := middleware.AllowedScopes(c)
-	accessToken, err := h.JWT.IssueAccessToken(userID, middleware.ClientID(c), scopes, role, membership, userType, name)
+	accessToken, err := h.JWT.IssueAccessToken(userID, middleware.ClientID(c), scopes, user.Role, membership, userType, user.Name)
 	if err != nil {
 		middleware.RespondError(c, err)
 		return
@@ -277,20 +266,10 @@ func (h *Handler) VerifySmsCode(c *gin.Context) {
 	})
 }
 
-// registerPhoneUser creates the 手机号账号 for a first-time phone: the user row
-// plus its sms provider account row, claimed invite code first (ETag-atomic,
-// so a race leaves no orphan rows) and compensating deletes when the second
-// insert fails. Shared by the SMS login-or-register flow and the
-// wechat_phone_bind grant so the two auto-registrations cannot drift.
-func (h *Handler) registerPhoneUser(ctx context.Context, phone string, inviteRecord *domain.InviteCode, now time.Time) (string, error) {
+func (h *Handler) registerPhoneUser(ctx context.Context, phone string, inviteRecord *domain.InviteCode, wechatLink *domain.WeChatLink, invitationToken string) (*domain.User, bool, error) {
+	now := time.Now().UTC()
 	userID := uuid.NewString()
 	membership, membershipExpires, invitedWith, userType := registrationGrants(inviteRecord, now)
-
-	if inviteRecord != nil && inviteRecord.Kind == domain.InviteSingleUse {
-		if err := h.Repo.InviteCodes().MarkUsed(ctx, inviteRecord.Code, userID); err != nil {
-			return "", err
-		}
-	}
 
 	newUser := &domain.User{
 		ID:                  userID,
@@ -306,16 +285,6 @@ func (h *Handler) registerPhoneUser(ctx context.Context, phone string, inviteRec
 		Membership:          membership,
 		MembershipExpiresAt: membershipExpires,
 	}
-	if err := h.Repo.Users().Insert(ctx, newUser); err != nil {
-		// A concurrent auto-registration of the same phone (SMS verify vs the
-		// wechat_phone_bind grant) can win the users.phone unique index race.
-		// The winner's account is a perfectly good target: adopt it instead of
-		// surfacing a 500.
-		if winner, findErr := h.Repo.Users().FindByPhone(ctx, phone); findErr == nil && winner != nil {
-			return winner.ID, nil
-		}
-		return "", err
-	}
 	account := &domain.Account{
 		ID:                uuid.NewString(),
 		UserID:            userID,
@@ -325,15 +294,30 @@ func (h *Handler) registerPhoneUser(ctx context.Context, phone string, inviteRec
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := h.Repo.Accounts().Insert(ctx, account); err != nil {
-		_ = h.Repo.Accounts().DeleteByID(ctx, account.ID) // compensate
-		_ = h.Repo.Users().DeleteByID(ctx, userID)        // compensate
-		if winner, findErr := h.Repo.Users().FindByPhone(ctx, phone); findErr == nil && winner != nil {
-			return winner.ID, nil
-		}
-		return "", err
+	err := h.Repo.RegisterUser(ctx, repository.Registration{
+		User: newUser, Account: account, WeChatLink: wechatLink,
+		SingleUseInvite: singleUseInviteCode(inviteRecord), InvitationToken: invitationToken,
+	})
+	if err == nil {
+		return newUser, true, nil
 	}
-	return userID, nil
+	if appErr, ok := apperror.As(err); ok && appErr.Type == "user_already_exists" {
+		winner, findErr := h.Repo.Users().FindByPhone(ctx, phone)
+		if findErr != nil {
+			return nil, false, findErr
+		}
+		if winner != nil {
+			return winner, false, nil
+		}
+	}
+	return nil, false, err
+}
+
+func singleUseInviteCode(invite *domain.InviteCode) string {
+	if invite != nil && invite.Kind == domain.InviteSingleUse {
+		return invite.Code
+	}
+	return ""
 }
 
 // phoneBindRequest binds a verified phone number to the current user.

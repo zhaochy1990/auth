@@ -55,7 +55,8 @@ type Config struct {
 	// InternalAPIToken authenticates the server-to-server plane
 	// (X-Internal-Token header on /api/internal/*). Injected per deployment;
 	// empty fails every internal request closed (401).
-	InternalAPIToken string `mapstructure:"internal_api_token"`
+	InternalAPIToken           string `mapstructure:"internal_api_token"`
+	RegistrationReceiptBaseURL string `mapstructure:"registration_receipt_base_url" validate:"omitempty,http_url"`
 
 	// RedisAddr / RedisPassword / RedisDB configure the Redis connection used
 	// for short-lived SMS verification codes. An unreachable Redis makes the

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,24 +20,6 @@ import (
 // nothing moves between accounts.
 const grantWeChatPhoneBind = "wechat_phone_bind"
 
-// handleWeChatPhoneBind implements the wechat_phone_bind grant. The request
-// carries subject_token (the wx.login() code, subject_token_type
-// wechat_mini_program) plus phone + code (a bind_phone-scene SMS verification
-// code). Order matters: the format checks run first, then the account lookup
-// and invite gate come next (ADR 0006 — the gate rejection happens before the
-// code is consumed too); then the code is consumed, then registration via the
-// shared registerPhoneUser, then the WeChat bind — which writes the link only
-// when it cannot collide (bindWeChatIdentityIfFree downgrades a colliding
-// binding state to a login-only session instead of rejecting: proven phone
-// ownership must log the account in even when the WeChat identity is already
-// held elsewhere, as with app-store reviewers whose unionid comes from a
-// sibling app). When this grant auto-registers, the response carries
-// registered: true — the client's signal to enter post-registration onboarding
-// once.
-//
-// The grant accepts no invite_code parameter: when the registration gate is
-// on, a brand-new phone is rejected (invite_code is required), and closing
-// the gate is a deployment configuration, not a per-request choice.
 func (h *Handler) handleWeChatPhoneBind(c *gin.Context, req *tokenRequest) {
 	ctx := c.Request.Context()
 
@@ -73,6 +54,7 @@ func (h *Handler) handleWeChatPhoneBind(c *gin.Context, req *tokenRequest) {
 		middleware.RespondError(c, err)
 		return
 	}
+
 	if user != nil && !user.IsActive {
 		middleware.RespondError(c, apperror.UserDisabled())
 		return
@@ -106,22 +88,23 @@ func (h *Handler) handleWeChatPhoneBind(c *gin.Context, req *tokenRequest) {
 
 	registered := false
 	if user == nil {
-		registeredUser, err := h.registerPhoneUser(ctx, phone.String(), nil, time.Now().UTC())
+		link := &domain.WeChatLink{WeChatAppID: wechatAppID, OpenID: session.OpenID, UnionID: session.UnionID}
+		user, registered, err = h.registerPhoneUser(ctx, phone.String(), nil, link, req.InvitationToken)
 		if err != nil {
 			middleware.RespondError(c, err)
 			return
 		}
-		user, err = h.Repo.Users().FindByID(ctx, registeredUser)
-		if err != nil {
-			middleware.RespondError(c, err)
-			return
-		}
-		registered = true
+	}
+	if !user.IsActive {
+		middleware.RespondError(c, apperror.UserDisabled())
+		return
 	}
 
-	if err := h.bindWeChatIdentityIfFree(ctx, user, wechatAppID, session); err != nil {
-		middleware.RespondError(c, err)
-		return
+	if !registered {
+		if err := h.bindWeChatIdentityIfFree(ctx, user, wechatAppID, session); err != nil {
+			middleware.RespondError(c, err)
+			return
+		}
 	}
 
 	h.respondTokenExchange(c, req, user, app, registered)
